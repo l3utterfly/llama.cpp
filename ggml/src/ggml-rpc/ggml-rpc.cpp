@@ -1210,8 +1210,13 @@ static size_t ggml_backend_rpc_buffer_type_get_alloc_size(ggml_backend_buffer_ty
         request.tensor = serialize_tensor(tensor);
 
         // .get_alloc_size could be a function of the tensor's srcs, so we must serialize them as well
+        // only their shape: the size is the tensor's buffer type's, and a src may be a view whose memory
+        // is not bound yet (an MoE cache bank parked while its graphs are reserved), which the server's
+        // bounds check would refuse
         for (int i = 0; i < GGML_MAX_SRC; i++) {
             request.srcs[i] = serialize_tensor(tensor->src[i]);
+            request.srcs[i].buffer = 0;
+            request.srcs[i].data   = 0;
         }
 
         LOG_DBG2("[%s] cache miss: %s, querying server\n", __func__, rpc_log_format_tensor(tensor).c_str());
@@ -1312,12 +1317,31 @@ static void add_tensor(ggml_tensor * tensor, const ggml_cgraph * cgraph, const r
 }
 
 // | rpc_msg_graph_compute_req | nodes (n_nodes * uint64_t) | n_tensors (uint32_t) | tensors (n_tensors * rpc_tensor) |
-static rpc_writer serialize_graph(uint32_t device, const ggml_cgraph * cgraph, const rpc_dispatcher * dispatcher) {
+// shape_only: a question about the graph (SUPPORTS_OP), not a computation. A tensor whose memory is not inside its
+// buffer (an MoE cache bank parked while its graphs are reserved) is then sent without its memory, as an
+// alloc-size query sends its srcs: the server's bounds check would refuse it, and the answer is the layout's.
+static rpc_writer serialize_graph(uint32_t device, const ggml_cgraph * cgraph, const rpc_dispatcher * dispatcher,
+                                  bool shape_only = false) {
     const uint32_t n_nodes = cgraph->n_nodes;
     std::vector<rpc_tensor> tensors;
     std::unordered_set<ggml_tensor*> visited;
     for (uint32_t i = 0; i < n_nodes; i++) {
         add_tensor(cgraph->nodes[i], cgraph, dispatcher, tensors, visited);
+    }
+    if (shape_only) {
+        for (rpc_tensor & t : tensors) {
+            const ggml_tensor * tensor = reinterpret_cast<const ggml_tensor *>(t.id);
+            if (t.buffer == 0 || tensor->buffer == nullptr || tensor->data == nullptr) {
+                continue;
+            }
+            const char * base = (const char *) ggml_backend_buffer_get_base(tensor->buffer);
+            const char * data = (const char *) tensor->data;
+            const size_t size = ggml_backend_buffer_get_size(tensor->buffer);
+            if (data < base || data + ggml_nbytes(tensor) > base + size) {
+                t.buffer = 0;
+                t.data   = 0;
+            }
+        }
     }
     const uint32_t n_tensors = tensors.size();
     rpc_writer writer(sizeof(rpc_msg_graph_compute_req) + n_nodes*sizeof(uint64_t) + sizeof(n_tensors) + n_tensors*sizeof(rpc_tensor));
@@ -2927,7 +2951,7 @@ static void ggml_backend_rpc_device_supports_op_prefetch(ggml_backend_dev_t dev,
         return;
     }
 
-    rpc_writer writer = serialize_graph(ctx->device, graph, dispatcher.get());
+    rpc_writer writer = serialize_graph(ctx->device, graph, dispatcher.get(), /*shape_only =*/ true);
     std::vector<uint8_t> response(graph->n_nodes);
     dispatcher->send(RPC_CMD_SUPPORTS_OP, writer.data(), writer.size(), nullptr, 0, response.data(), response.size());
 
