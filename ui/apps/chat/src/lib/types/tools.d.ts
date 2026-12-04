@@ -1,5 +1,9 @@
 import type { OpenAIToolDefinition } from './mcp';
-import type { ToolCallSummaryKind, ToolSource } from '#lib/enums/index.ts';
+import type {
+	BackgroundTasksServerEvent,
+	BackgroundTaskStatus,
+	ToolSource
+} from '#lib/enums/index.ts';
 import type { Component } from 'svelte';
 
 /**
@@ -82,31 +86,49 @@ export interface EditFileTitleMeta {
 	errorMessage?: string;
 }
 
-/** How a tool call reads in the chat trace; see TOOL_CALL_PHRASING. */
-export interface ToolCallPhrasing {
-	/** Verb once the call is done, e.g. "Read". */
-	past: string;
-	/** Verb while the call runs, e.g. "Reading". */
-	present: string;
-	/** Words after the verb when the call has no target, e.g. "a file". */
-	object: string;
-	/** Words between the verb and the target, e.g. "for". */
-	targetObject?: string;
-	/** Show the target in quotes, for search terms. */
-	quoteTarget?: boolean;
-	summary: ToolCallSummaryKind;
+/**
+ * A command llama-server keeps running for one conversation after the tool call
+ * that started it returned, as its routes answer it (`tools/server/README-dev.md`).
+ * The server owns the list; Llama Chat only reads it.
+ */
+export interface BackgroundTask {
+	/** the server's id of the command: the call that started it and the task it became share it */
+	id: number;
+	command: string;
+	/** the model's description of the call, may be empty */
+	description: string;
+	/** the working directory the command runs in */
+	cwd: string;
+	/** unix seconds */
+	started_at: number;
+	status: BackgroundTaskStatus;
 }
 
-/** A tool call as one plain sentence: label, then an optional target. */
-export interface ToolCallDescription {
-	/** Verb and object, e.g. "Read a file" or "Searched for". */
-	label: string;
-	/** What the call acted on, e.g. a file name or a search term. */
-	target?: string;
-	quoted: boolean;
-	summary: ToolCallSummaryKind;
-	/** How many things the call counts as in the group summary. */
-	count: number;
-	/** True when the label is the model's own description of the call. */
-	described?: boolean;
+/** One read of `GET /tools/tasks/output`: the task, and what it printed since the offset asked */
+export interface BackgroundTaskOutput extends BackgroundTask {
+	output: string;
+	/** where the read after this one starts */
+	next: number;
+	/** bytes the server dropped between the offset asked and where `output` starts */
+	skipped?: number;
 }
+
+/** What the chat has read of a task's output, so a re-read only asks for the new bytes */
+export interface BackgroundTaskLog {
+	text: string;
+	/** the offset the next read starts at */
+	offset: number;
+	/** what was dropped from the front, so the text does not start at the beginning */
+	skipped: number;
+}
+
+/** One event of `GET /tools/tasks/events` */
+export type BackgroundTasksEvent =
+	/** the conversation's tasks right now, sent first */
+	| { event: BackgroundTasksServerEvent.SNAPSHOT; tasks: BackgroundTask[] }
+	| {
+			event: BackgroundTasksServerEvent.TASK_EXITED | BackgroundTasksServerEvent.TASK_STARTED;
+			task: BackgroundTask;
+	  }
+	/** a task printed: the offset its output reaches now */
+	| { event: BackgroundTasksServerEvent.TASK_OUTPUT; id: number; offset: number };

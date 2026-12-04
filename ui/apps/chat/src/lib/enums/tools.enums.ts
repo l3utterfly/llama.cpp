@@ -46,6 +46,7 @@ export enum BuiltInTool {
 	BROWSER_READ_MEDIA = 'read_media',
 	BROWSER_RUN_JAVASCRIPT = 'run_javascript',
 	BROWSER_SEARCH_CHATS = 'search_chats',
+	SERVER_BACKGROUND_TASK = 'background_task',
 	SERVER_EDIT_FILE = 'edit_file',
 	SERVER_EXEC_SHELL_COMMAND = 'exec_shell_command',
 	SERVER_FILE_GLOB_SEARCH = 'file_glob_search',
@@ -68,15 +69,17 @@ export enum SearchChatsOrder {
 	DESC = 'desc'
 }
 
-/** Bucket a tool call counts in for a tool-call group's summary line. */
-export enum ToolCallSummaryKind {
-	COMMAND = 'command',
-	EDIT = 'edit',
-	LOAD_TOOLS = 'load_tools',
-	OTHER = 'other',
-	READ = 'read',
-	SCRIPT = 'script',
-	SEARCH = 'search',
-	VIEW = 'view',
-	WRITE = 'write'
+/** What a background task is doing, as llama-server names it */
+export enum BackgroundTaskStatus {
+	EXITED = 'exited',
+	RUNNING = 'running',
+	STOPPED = 'stopped'
+}
+
+/** The events llama-server sends on `GET /tools/tasks/events` */
+export enum BackgroundTasksServerEvent {
+	SNAPSHOT = 'snapshot',
+	TASK_EXITED = 'task_exited',
+	TASK_OUTPUT = 'task_output',
+	TASK_STARTED = 'task_started'
 }
