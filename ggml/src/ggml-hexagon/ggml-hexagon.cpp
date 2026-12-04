@@ -2701,6 +2701,10 @@ static ggml_status ggml_backend_hexagon_graph_compute(ggml_backend_t backend, gg
 
     const bool cache_hit = graph->uid != 0 && sess->cached_uid == graph->uid;
     if (!cache_hit) {
+        // A tensor can still carry the F16-lowering flag of an earlier graph, and supports_op reads
+        // a flagged F32 tensor as F16: clear the flags before judging the graph, as the scheduler did.
+        htp_lower_reset_graph(graph);
+
         // Reject unsupported graphs before repacking or queuing any operations.
         for (int i = 0; i < graph->n_nodes; ++i) {
             auto * n = graph->nodes[i];
@@ -2711,7 +2715,6 @@ static ggml_status ggml_backend_hexagon_graph_compute(ggml_backend_t backend, gg
         }
         ggml_hexagon_graph_repack(graph, sess);
 
-        htp_lower_reset_graph(graph);
         htp_fusion_tag_graph(graph);
 
         // The node list is rebuilt in place: forget the cached graph first, so a build that
