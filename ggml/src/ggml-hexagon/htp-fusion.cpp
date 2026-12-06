@@ -999,8 +999,39 @@ static bool htp_has_intervening_write(
     return false;
 }
 
+// Layla: port of Helldez/llama.cpp 283b96c ("hexagon: keep a fused-away output that a later part of the
+// graph reads"). The graph the fusion passes run on, set for the duration of htp_fusion_optimize_nodes;
+// kept in one place here instead of a parameter on every pass, so upstream's passes stay as they are.
+static thread_local const struct ggml_cgraph * htp_fusion_graph = nullptr;
+
+// Whether `t`, produced in `graph`, is also read by a node outside it. A graph handed to the backend
+// can be a view of a larger one: the scheduler computes a split in parts wherever an eval callback
+// asks to see a node, and every part is a view. The view shares the whole graph's use counts, so a
+// use count above the reads the view itself makes is a reader in a later part, which needs `t`
+// written even if no node here reads it.
+static bool htp_read_outside_graph(const struct ggml_cgraph * graph, const ggml_tensor * t) {
+    if (!graph || !graph->use_counts || !t) {
+        return false;
+    }
+    int     idx   = -1;
+    int32_t local = 0;
+    for (int i = 0; i < graph->n_nodes; ++i) {
+        const ggml_tensor * n = graph->nodes[i];
+        if (n == t) {
+            idx = i;
+        }
+        for (int j = 0; j < GGML_MAX_SRC; ++j) {
+            if (n->src[j] == t) {
+                ++local;
+            }
+        }
+    }
+    return idx < 0 || ggml_node_get_use_count(graph, idx) > local;
+}
+
 // Check that fusing producer p into consumer c has no external consumers of targets
-// (checked by view lineage to avoid buffer-reuse false positives) and no intervening writes.
+// (checked by view lineage to avoid buffer-reuse false positives, and against the whole graph's use
+// counts for readers outside this one) and no intervening writes.
 static bool htp_post_fuse_is_safe(
     const std::vector<struct htp_opnode> & nodes,
     size_t p,
@@ -1012,7 +1043,7 @@ static bool htp_post_fuse_is_safe(
     uint32_t c_skip_input_mask
 ) {
     for (size_t i = 0; i < n_targets; ++i) {
-        if (ggml_is_view(targets[i])) {
+        if (ggml_is_view(targets[i]) || htp_read_outside_graph(htp_fusion_graph, targets[i])) {
             return false;
         }
     }
@@ -1379,7 +1410,7 @@ static void htp_fuse_concat_ssm_conv(const struct ggml_hexagon_session * sess, s
                 }
             }
         }
-        if (n_other > 1) {
+        if (n_other > 1 || htp_read_outside_graph(htp_fusion_graph, conv_x)) {
             continue;
         }
 
@@ -1789,7 +1820,11 @@ static void htp_fuse_rms_norm_mul_glu(const struct ggml_hexagon_session * sess, 
 }
 
 void htp_fusion_optimize_nodes(const struct ggml_hexagon_session * sess, const struct ggml_cgraph * graph, std::vector<struct htp_opnode> & nodes) {
-    GGML_UNUSED(graph);
+    // Layla: see htp_read_outside_graph. Cleared on every way out of this function.
+    struct htp_fusion_graph_scope {
+        explicit htp_fusion_graph_scope(const struct ggml_cgraph * g) { htp_fusion_graph = g; }
+        ~htp_fusion_graph_scope() { htp_fusion_graph = nullptr; }
+    } graph_scope(graph);
 
     if (htp_fusion_enabled(HTP_FUSE_MUL_MAT_NX_GLU)) {
         htp_fuse_mul_mat_nx_glu(sess, nodes);
