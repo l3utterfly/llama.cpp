@@ -2,6 +2,11 @@ name: Layla Windows runtime
 
 on:
   workflow_dispatch:
+    inputs:
+      cold:
+        description: Ignore the CUDA plugin cache and ccache
+        type: boolean
+        default: false
   push:
     branches: [layla-build]
     paths:
@@ -52,12 +57,38 @@ jobs:
     name: Windows x64 / ${{ matrix.backend }}
     runs-on: windows-2022
     timeout-minutes: 360
+    cache-mode: write
+    permissions:
+      actions: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         backend: [cpu, cuda12, cuda13, vulkan, sycl]
+    env:
+      CCACHE_KEY: layla-windows-runtime-${{ matrix.backend }}
+      # ccache for every backend but SYCL; a CUDA plugin cache hit skips compilation entirely
+      USE_CCACHE: ${{ matrix.backend != 'sycl' && !inputs.cold }}
     steps:
       - uses: actions/checkout@v6
+
+      # Keyed on everything ggml-cuda.dll is compiled from, so commits that leave CUDA alone reuse the last plugin
+      - name: Restore CUDA plugin
+        id: plugin
+        if: startsWith(matrix.backend, 'cuda') && !inputs.cold
+        uses: actions/cache/restore@v5
+        with:
+          path: build-windows/plugin-cache/${{ matrix.backend }}
+          key: layla-windows-runtime-plugin-v1-${{ matrix.backend }}-${{ matrix.backend == 'cuda12' && env.CUDA12_VERSION || env.CUDA13_VERSION }}-cccl-${{ env.CUDA_CCCL_VERSION }}-${{ hashFiles('ggml/src/ggml-cuda/**', 'ggml/include/**', 'ggml/src/*.h', 'ggml/src/CMakeLists.txt', 'ggml/CMakeLists.txt', 'ggml/cmake/**', 'CMakeLists.txt', 'cmake/**', 'scripts/layla-windows-runtime.ps1', '.github/actions/windows-setup-cuda/**') }}
+
+      - name: ccache
+        if: env.USE_CCACHE == 'true' && steps.plugin.outputs.cache-hit != 'true'
+        uses: ggml-org/ccache-action@v1.2.24
+        with:
+          key: ${{ env.CCACHE_KEY }}
+          variant: ccache
+          max-size: 2G
+          evict-old-files: job
 
       - name: Install Ninja
         run: choco install ninja -y --no-progress
@@ -97,7 +128,10 @@ jobs:
 
       - name: Build and stage runtime
         if: matrix.backend != 'sycl'
-        run: ./scripts/layla-windows-runtime.ps1 -Backend '${{ matrix.backend }}'
+        run: |
+          $options = @{ Backend = '${{ matrix.backend }}'; Ccache = $env:USE_CCACHE -eq 'true' }
+          if ('${{ matrix.backend }}'.StartsWith('cuda')) { $options.PluginCache = 'build-windows/plugin-cache/${{ matrix.backend }}' }
+          ./scripts/layla-windows-runtime.ps1 @options
 
       - name: Build and stage SYCL
         if: matrix.backend == 'sycl'
@@ -116,6 +150,22 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+
+      - name: Save CUDA plugin
+        if: startsWith(matrix.backend, 'cuda') && !inputs.cold && steps.plugin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: build-windows/plugin-cache/${{ matrix.backend }}
+          key: ${{ steps.plugin.outputs.cache-primary-key }}
+
+      # Last step: drop the previous ccache so "Post ccache" leaves only this run's cache
+      - name: ccache-clear
+        if: env.USE_CCACHE == 'true' && steps.plugin.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ccache-clear
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          key: ${{ env.CCACHE_KEY }}
 
   package:
     name: Assemble downloadable runtime

@@ -4,6 +4,10 @@ The **Layla Windows runtime** workflow builds Windows x64 binaries from this for
 
 The five independent jobs build the CPU runtime, CUDA 12.9 (12.9.1), CUDA 13.4 (13.4.1), Vulkan, and SYCL backends. ROCm is excluded from this runtime build and package. CPU builds include portable instruction-set variants. CUDA uses GGML's portable architecture list rather than detecting the runner's GPU. SDK versions are pinned in `.github/workflows/layla-windows-runtime.yml` and follow the existing Windows release recipes.
 
+## Build caches
+
+Each CUDA job keys an Actions cache on the files `ggml-cuda.dll` is compiled from (`ggml/src/ggml-cuda/`, ggml's public and internal headers, the CMake files, the build script and the CUDA setup action) plus the CUDA and CCCL versions. On a hit the job stages the cached plugin with this run's vendor DLLs and skips compilation; `build.json` records the plugin's compile commit as `pluginRevision`. On a miss, the CPU, CUDA and Vulkan jobs compile through ccache, so only translation units whose inputs changed are rebuilt. SYCL builds without caches. GitHub evicts caches unused for 7 days, so the first run after a quiet week compiles from scratch. Run the workflow manually with **cold** checked to bypass both caches.
+
 ## Download
 
 Open a successful workflow run and download **layla-windows-runtime-x64-<commit SHA>** under **Artifacts**. Extract it as one directory. It contains:
