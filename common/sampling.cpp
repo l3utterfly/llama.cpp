@@ -125,6 +125,9 @@ struct common_sampler {
     // for rejection sampling; independent of the draft, or the target distribution is not preserved
     std::mt19937 rng;
 
+    // whether the grammar has taken a generated token; a user grammar lets a reasoning block open only before it has
+    bool grmr_started = false;
+
     void reset() {
         prev.clear();
 
@@ -319,8 +322,9 @@ struct common_sampler * common_sampler_init(
         }
     }
 
-    // reasoning budget sampler (skip when budget is unlimited unless a lazy grammar is active, which needs rbudget for thinking-block suppression)
-    if (!params.reasoning_budget_start.empty() && !params.reasoning_budget_end.empty() && (params.grammar_lazy || params.reasoning_budget_tokens >= 0 || params.reasoning_control)) {
+    // reasoning budget sampler (skip when budget is unlimited unless a lazy or user grammar is active, which needs rbudget for thinking-block suppression)
+    const bool grammar_defers = grmr && (params.grammar_lazy || params.grammar.type == COMMON_GRAMMAR_TYPE_USER);
+    if (!params.reasoning_budget_start.empty() && !params.reasoning_budget_end.empty() && (grammar_defers || params.reasoning_budget_tokens >= 0 || params.reasoning_control)) {
         rbudget = common_reasoning_budget_init(
             vocab,
             {params.reasoning_budget_start},
@@ -449,6 +453,7 @@ struct common_sampler * common_sampler_init(
         /* .cur_p   = */ {},
         // mix it, the chain and the draft are seeded from this one too
         /* .rng     = */ std::mt19937(llama_sampler_get_seed(chain) ^ 0x9e3779b9u),
+        /* .grmr_started = */ false,
     };
 
     return result;
@@ -466,6 +471,11 @@ void common_sampler_free(struct common_sampler * gsmpl) {
     delete gsmpl;
 }
 
+// a grammar from the "grammar" API field, as opposed to one the chat template built
+static bool grammar_is_user(const struct common_sampler * gsmpl) {
+    return !gsmpl->params.grammar_lazy && gsmpl->params.grammar.type == COMMON_GRAMMAR_TYPE_USER;
+}
+
 static bool grammar_should_apply(struct common_sampler * gsmpl) {
     if (!gsmpl->grmr) {
         return false;
@@ -473,12 +483,55 @@ static bool grammar_should_apply(struct common_sampler * gsmpl) {
     if (!gsmpl->rbudget) {
         return true;
     }
-    if (gsmpl->params.grammar_lazy) {
-        // if grammar is lazy, only apply when reasoning budget is not active
+    if (gsmpl->params.grammar_lazy || grammar_is_user(gsmpl)) {
+        // a lazy grammar, and one the user supplied, describe the answer and not the reasoning ahead of it:
+        // only apply when reasoning budget is not active
         const auto state = common_reasoning_budget_get_state(gsmpl->rbudget);
         return state == REASONING_BUDGET_IDLE || state == REASONING_BUDGET_DONE;
     }
     return true;
+}
+
+// The token that opens a reasoning block, while a user grammar has to let it through: the grammar would reject it,
+// and the model could then never reason ahead of an answer it has not started. LLAMA_TOKEN_NULL otherwise.
+// Only a start tag of one token is let through; a longer one could match in part and leave a stray token behind.
+static llama_token grammar_reasoning_start(const struct common_sampler * gsmpl) {
+    if (!gsmpl->grmr || !gsmpl->rbudget || !grammar_is_user(gsmpl) || gsmpl->grmr_started) {
+        return LLAMA_TOKEN_NULL;
+    }
+    if (gsmpl->params.reasoning_budget_start.size() != 1) {
+        return LLAMA_TOKEN_NULL;
+    }
+    if (common_reasoning_budget_get_state(gsmpl->rbudget) != REASONING_BUDGET_IDLE) {
+        return LLAMA_TOKEN_NULL;
+    }
+    return gsmpl->params.reasoning_budget_start[0];
+}
+
+// Applies the grammar, leaving the token that opens a reasoning block as it was (see grammar_reasoning_start).
+static void grammar_apply(struct common_sampler * gsmpl, llama_token_data_array * cur_p) {
+    const llama_token start = grammar_reasoning_start(gsmpl);
+
+    float logit = -INFINITY;
+    if (start != LLAMA_TOKEN_NULL) {
+        for (size_t i = 0; i < cur_p->size; i++) {
+            if (cur_p->data[i].id == start) {
+                logit = cur_p->data[i].logit;
+                break;
+            }
+        }
+    }
+
+    llama_sampler_apply(gsmpl->grmr, cur_p);
+
+    if (start != LLAMA_TOKEN_NULL) {
+        for (size_t i = 0; i < cur_p->size; i++) {
+            if (cur_p->data[i].id == start) {
+                cur_p->data[i].logit = logit;
+                break;
+            }
+        }
+    }
 }
 
 void common_sampler_accept(struct common_sampler * gsmpl, llama_token token, bool is_generated) {
@@ -489,14 +542,15 @@ void common_sampler_accept(struct common_sampler * gsmpl, llama_token token, boo
     const auto tm = gsmpl->tm();
 
     // grammar_should_apply() checks the reasoning budget state, so calculate this before we accept
-    const auto accept_grammar = is_generated && grammar_should_apply(gsmpl);
+    auto accept_grammar = is_generated && grammar_should_apply(gsmpl);
 
     if (gsmpl->rbudget && is_generated) {
         llama_sampler_accept(gsmpl->rbudget, token);
 
         // if done, replay end sequence which may contain a grammar trigger
+        // (a user grammar starts after the end sequence, which is none of its own)
         const bool is_done = common_reasoning_budget_get_state(gsmpl->rbudget) == REASONING_BUDGET_DONE;
-        if (gsmpl->grmr && !accept_grammar && is_done) {
+        if (gsmpl->grmr && gsmpl->params.grammar_lazy && !accept_grammar && is_done) {
             const llama_tokens * end_seq = common_reasoning_budget_get_end_match(gsmpl->rbudget);
             if (end_seq) {
                 for (const llama_token end_token : *end_seq) {
@@ -506,8 +560,14 @@ void common_sampler_accept(struct common_sampler * gsmpl, llama_token token, boo
         }
     }
 
+    // the token that opened a reasoning block belongs to the block, not to a user grammar
+    if (accept_grammar && gsmpl->rbudget && grammar_is_user(gsmpl)) {
+        accept_grammar = grammar_should_apply(gsmpl);
+    }
+
     if (gsmpl->grmr && accept_grammar) {
         llama_sampler_accept(gsmpl->grmr, token);
+        gsmpl->grmr_started = true;
     }
 
     llama_sampler_accept(gsmpl->chain, token);
@@ -533,6 +593,7 @@ struct common_sampler * common_sampler_clone(common_sampler * gsmpl) {
         /* .cur     = */ gsmpl->cur,
         /* .cur_p   = */ gsmpl->cur_p,
         /* .rng     = */ gsmpl->rng,
+        /* .grmr_started = */ gsmpl->grmr_started,
     };
 }
 
@@ -554,6 +615,7 @@ void common_sampler_copy(const common_sampler * src, common_sampler * dst) {
     dst->cur_p      = src->cur_p;
     dst->cur_p.data = src->cur_p.data ? dst->cur.data() : nullptr; // re-point to dst's buffer
     dst->rng        = src->rng;
+    dst->grmr_started = src->grmr_started;
     dst->t_total_us = src->t_total_us;
 }
 
@@ -619,7 +681,6 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
 
     llama_token id = LLAMA_TOKEN_NULL;
 
-    auto & grmr  = gsmpl->grmr;
     auto & rbudget = gsmpl->rbudget;
     auto & chain = gsmpl->chain;
     auto & cur_p = gsmpl->cur_p; // initialized by set_logits
@@ -652,7 +713,7 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
     llama_sampler_apply(rbudget, &cur_p);
 
     if (grammar_first && grammar_should_apply(gsmpl)) {
-        llama_sampler_apply(grmr, &cur_p);
+        grammar_apply(gsmpl, &cur_p);
     }
 
     llama_sampler_apply(chain, &cur_p);
@@ -668,7 +729,7 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
         llama_token_data       single_token_data       = { id, 1.0f, 0.0f };
         llama_token_data_array single_token_data_array = { &single_token_data, 1, -1, false };
 
-        llama_sampler_apply(grmr, &single_token_data_array);
+        grammar_apply(gsmpl, &single_token_data_array);
 
         const bool is_valid = single_token_data_array.data[0].logit != -INFINITY;
         if (is_valid) {
@@ -683,7 +744,7 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
     llama_sampler_apply(rbudget,  &cur_p);
 
     if (grammar_should_apply(gsmpl)) {
-        llama_sampler_apply(grmr,  &cur_p);
+        grammar_apply(gsmpl, &cur_p);
     }
 
     llama_sampler_apply(chain, &cur_p);
@@ -767,7 +828,7 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
         if (masked) {
             cand.assign(cur_p->data, cur_p->data + cur_p->size);
             llama_token_data_array arr = { cand.data(), cand.size(), -1, false };
-            llama_sampler_apply(gsmpl->grmr, &arr);
+            grammar_apply(gsmpl, &arr);
         }
 
         // a candidate the grammar rejects carries no probability, whatever the target thinks

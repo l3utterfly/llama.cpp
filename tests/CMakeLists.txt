@@ -283,6 +283,11 @@ llama_build_and_test(test-speculative-rejection-sampling.cpp ARGS
     -m "${SPEC_TARGET_DIR}/llama-dense.gguf")
 set_tests_properties(test-speculative-rejection-sampling PROPERTIES FIXTURES_REQUIRED speculative-model)
 
+# A user grammar is held back while a reasoning block is open (same dummy model)
+llama_build_and_test(test-grammar-reasoning.cpp ARGS
+    -m "${SPEC_TARGET_DIR}/llama-dense.gguf")
+set_tests_properties(test-grammar-reasoning PROPERTIES FIXTURES_REQUIRED speculative-model)
+
 # Test context state handling across all architectures, using the generated dummy models
 llama_test(
     test-llama-context
