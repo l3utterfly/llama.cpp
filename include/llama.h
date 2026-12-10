@@ -408,6 +408,10 @@ extern "C" {
 
         size_t moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
         float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
+        // Layla: BigMoeOnEdge seam (see src/llama-bigmoe-seam.cpp). Accepted and ignored until Helldez/llama.cpp's
+        // device MoE cache commit is rebased onto this base.
+        int32_t moe_cache_read_ahead;  // [BigMoeOnEdge seam, unused]
+        bool   moe_cache_lend;      // [BigMoeOnEdge seam, unused]
 
         // Abort callback
         // if it returns true, execution of llama_decode() will be aborted
@@ -591,6 +595,20 @@ extern "C" {
 
     LLAMA_API const struct llama_model * llama_get_model   (const struct llama_context * ctx);
     LLAMA_API           llama_memory_t   llama_get_memory  (const struct llama_context * ctx);
+
+    // Layla: BigMoeOnEdge seam. Declarations as in Helldez/llama.cpp 54f0c1202 ("MoE cache on a device the host
+    // writes in place"), which does not apply on this base yet. The implementations in src/llama-bigmoe-seam.cpp
+    // report the feature as unavailable; delete both with the seam file once that commit is rebased.
+    struct llama_moe_cache_fill {
+        const struct ggml_tensor * w;      // the host experts the slot caches
+        int32_t                    expert; // the expert of w
+        void                     * dst;    // w->nb[2] bytes of device memory the host writes
+    };
+    typedef void (*llama_moe_cache_fill_fn)(void * user_data, const struct llama_moe_cache_fill * fills, size_t n_fills, bool async);
+    // returns false: no MoE cache of this build is filled in place
+    LLAMA_API bool llama_set_moe_cache_fill(struct llama_context * ctx, llama_moe_cache_fill_fn fn, void * user_data);
+    // returns 0: no expert is filled ahead
+    LLAMA_API size_t llama_moe_cache_warm(struct llama_context * ctx, const uint32_t * keys, size_t n);
     LLAMA_API  enum llama_pooling_type   llama_pooling_type(const struct llama_context * ctx); // TODO: rename to llama_get_pooling_type
 
     LLAMA_API const struct llama_vocab * llama_model_get_vocab(const struct llama_model * model);

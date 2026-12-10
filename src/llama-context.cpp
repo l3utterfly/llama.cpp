@@ -4505,6 +4505,8 @@ llama_context_params llama_context_default_params() {
         /*.type_v                      =*/ GGML_TYPE_F16,
         /*.moe_cache_size              =*/ 0,
         /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.moe_cache_read_ahead        =*/ 0,     // Layla: BigMoeOnEdge seam
+        /*.moe_cache_lend              =*/ false, // Layla: BigMoeOnEdge seam
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,
