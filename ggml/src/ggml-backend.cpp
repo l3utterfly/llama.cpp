@@ -2329,6 +2329,34 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
             continue;
         }
 
+        // not if this split still reads host memory where the copy goes: the copy is allocated from the start of the
+        // next split, so it can share storage with a host tensor that this split reads in place
+        // (a backend that supports the host buffer type has no copy of such an input)
+        bool read_in_place = false;
+        {
+            const char * dst0 = (const char *) input_cpy->data;
+            const char * dst1 = dst0 + ggml_nbytes(input);
+            for (int j = 0; j < split->graph.n_nodes && !read_in_place; j++) {
+                const struct ggml_tensor * node = split->graph.nodes[j];
+                for (int k = 0; k < GGML_MAX_SRC && node->src[k] != NULL; k++) {
+                    const struct ggml_tensor * src = node->src[k];
+                    const ggml_backend_buffer_t src_buf = src->view_src ? src->view_src->buffer : src->buffer;
+                    if (src_buf != input_cpy->buffer || src->data == NULL) {
+                        continue;
+                    }
+                    const char * src0 = (const char *) src->data;
+                    const char * src1 = src0 + ggml_nbytes(src);
+                    if (src0 < dst1 && dst0 < src1) {
+                        read_in_place = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (read_in_place) {
+            continue;
+        }
+
         if (!sched->prefetch_tried[backend_id]) {
             sched->prefetch_tried[backend_id]  = true;
             sched->prefetch_events[backend_id] = ggml_backend_event_new(backend->device);
