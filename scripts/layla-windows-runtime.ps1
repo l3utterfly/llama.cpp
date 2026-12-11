@@ -133,7 +133,6 @@ switch ($Backend) {
     }
 }
 if ($PluginCache -and $Backend -eq 'cpu') { throw 'The CPU runtime cannot use a plugin cache.' }
-if ($Ccache -and !(Get-Command ccache -ErrorAction SilentlyContinue)) { throw 'ccache is not on PATH.' }
 $pluginRevision = $revision
 $cachedPlugin = if ($PluginCache) { Join-Path $PluginCache $plugins[$Backend] } else { $null }
 $bin = Join-Path $build 'bin'
@@ -148,6 +147,7 @@ if ($cachedPlugin -and (Test-Path -LiteralPath $cachedPlugin -PathType Leaf)) {
     $bin = $PluginCache
     Write-Host "Reusing $($plugins[$Backend]) compiled from $pluginRevision"
 } else {
+    if ($Ccache -and !(Get-Command ccache -ErrorAction SilentlyContinue)) { throw 'ccache is not on PATH.' }
     & cmake @argsCmake
     if ($LASTEXITCODE -ne 0) { throw "$Backend configuration failed." }
     & cmake --build $build --target $target --parallel ([Environment]::ProcessorCount)
