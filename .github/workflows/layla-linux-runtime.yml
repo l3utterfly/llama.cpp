@@ -1,0 +1,64 @@
+name: Layla Linux runtime
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [layla-build]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: layla-linux-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Linux x64 / ${{ matrix.backend }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: cpu
+            image: ubuntu:24.04
+          - backend: cuda12
+            image: nvidia/cuda:12.9.1-devel-ubuntu24.04@sha256:020bc241a628776338f4d4053fed4c38f6f7f3d7eb5919fecb8de313bb8ba47c
+            docs: cuda-documentation-12-9
+          - backend: cuda13
+            image: nvidia/cuda:13.3.0-devel-ubuntu24.04@sha256:ef2203909e80b8b976cfc672f7e2ae2b00bc0e25c404ee86d89e10a3802f1c52
+            docs: cuda-documentation-13-3
+    container: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools and toolkit notices
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          CUDA_DOCS: ${{ matrix.docs }}
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential git cmake ninja-build python3 ca-certificates
+          if [[ -n "$CUDA_DOCS" && ! -f /usr/local/cuda/EULA.txt ]]; then
+            apt-get install -y --no-install-recommends "$CUDA_DOCS"
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and stage one backend
+        env:
+          JOBS: '3'
+          GGML_CUDA_CCCL_VERSION: v3.4.3
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 scripts/layla-linux-runtime.py ${{ matrix.backend }} --build /tmp/layla-build --output /tmp/component --revision "$GITHUB_SHA"
+      - name: Upload runtime component
+        uses: actions/upload-artifact@v4
+        with:
+          name: layla-linux-x64-${{ matrix.backend }}
+          path: /tmp/component/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
