@@ -27,8 +27,8 @@ jobs:
             image: nvidia/cuda:12.9.1-devel-ubuntu24.04@sha256:020bc241a628776338f4d4053fed4c38f6f7f3d7eb5919fecb8de313bb8ba47c
             docs: cuda-documentation-12-9
           - backend: cuda13
-            image: nvidia/cuda:13.3.0-devel-ubuntu24.04@sha256:ef2203909e80b8b976cfc672f7e2ae2b00bc0e25c404ee86d89e10a3802f1c52
-            docs: cuda-documentation-13-3
+            image: nvidia/cuda:13.4.3-devel-ubuntu24.04@sha256:5626a7d0ecafe3e7c115a452f6b05f20f214f8509346196a7835b205dc5b7fd9
+            docs: cuda-documentation-13-4=13.4.92-1
     container: ${{ matrix.image }}
     defaults:
       run:
