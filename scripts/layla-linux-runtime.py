@@ -27,6 +27,15 @@ def build(args):
                     '-DLLAMA_BUILD_TOOLS=ON', '-DLLAMA_BUILD_SERVER=ON', '-DLLAMA_BUILD_UI=OFF',
                     '-DGGML_CUDA=OFF', '-DGGML_VULKAN=OFF']
         targets = ['llama-server', 'ggml-cpu']
+    elif args.backend == 'vulkan':
+        options += ['-DGGML_CPU=OFF', '-DGGML_OPENMP=OFF', '-DLLAMA_BUILD_COMMON=OFF',
+                    '-DLLAMA_BUILD_TOOLS=OFF', '-DGGML_CUDA=OFF', '-DGGML_VULKAN=ON']
+        # Use the SDK for shader compilation, but link Ubuntu's system Vulkan loader.
+        sdk = os.getenv('VULKAN_SDK')
+        if sdk:
+            options += [f'-DVulkan_INCLUDE_DIR={sdk}/include', f'-DVulkan_GLSLC_EXECUTABLE={sdk}/bin/glslc',
+                        '-DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so', f'-DCMAKE_PREFIX_PATH={sdk}']
+        targets = ['ggml-vulkan']
     else:
         options += ['-DGGML_CPU=OFF', '-DGGML_OPENMP=OFF', '-DLLAMA_BUILD_COMMON=OFF',
                     '-DLLAMA_BUILD_TOOLS=OFF', '-DGGML_CUDA=ON', '-DGGML_CUDA_NCCL=OFF',
@@ -68,6 +77,8 @@ def stage(args):
         for path in sorted((ROOT / 'licenses').glob('LICENSE*')):
             add(path, 'licenses/' + path.name)
         subprocess.run([root.resolve() / 'llama-server', '--list-devices'], cwd=root, check=True)
+    elif args.backend == 'vulkan':
+        add(binaries / 'libggml-vulkan.so', 'backends/vulkan/libggml-vulkan.so')
     else:
         major = args.backend[4:]
         folder = 'backends/' + args.backend + '/'
@@ -84,7 +95,7 @@ def stage(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('backend', choices=['cpu', 'cuda12', 'cuda13'])
+    parser.add_argument('backend', choices=['cpu', 'cuda12', 'cuda13', 'vulkan'])
     parser.add_argument('--build', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True, help='fresh component directory')
     parser.add_argument('--revision', required=True)

@@ -23,6 +23,8 @@ jobs:
         include:
           - backend: cpu
             image: ubuntu:24.04
+          - backend: vulkan
+            image: ubuntu:24.04
           - backend: cuda12
             image: nvidia/cuda:12.9.1-devel-ubuntu24.04@sha256:020bc241a628776338f4d4053fed4c38f6f7f3d7eb5919fecb8de313bb8ba47c
             docs: cuda-documentation-12-9
@@ -44,6 +46,19 @@ jobs:
           if [[ -n "$CUDA_DOCS" && ! -f /usr/local/cuda/EULA.txt ]]; then
             apt-get install -y --no-install-recommends "$CUDA_DOCS"
           fi
+      - name: Install Vulkan SDK and system loader
+        if: matrix.backend == 'vulkan'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          VULKAN_VERSION: 1.4.357.0
+          VULKAN_SHA256: 0f09bf6a0625e346bf004be70b92907e934a4c76606b323441b2baf3a5a0e66d
+        run: |
+          apt-get install -y --no-install-recommends curl xz-utils libvulkan-dev
+          curl -fsSL --retry 5 -o /tmp/vulkan-sdk.tar.xz \
+            "https://sdk.lunarg.com/sdk/download/$VULKAN_VERSION/linux/vulkansdk-linux-x86_64-$VULKAN_VERSION.tar.xz"
+          echo "$VULKAN_SHA256  /tmp/vulkan-sdk.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/vulkan-sdk.tar.xz -C /opt "$VULKAN_VERSION/x86_64"
+          echo "VULKAN_SDK=/opt/$VULKAN_VERSION/x86_64" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
